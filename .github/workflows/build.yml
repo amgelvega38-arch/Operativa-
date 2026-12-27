@@ -1,0 +1,102 @@
+
+name: Build 3106 IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 3106]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Descomprimir ZIP
+        run: |
+          ZIP="$GITHUB_WORKSPACE/LXN_onboarding_mejorado(2).zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: No se encontro el ZIP"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/source"
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/source"
+
+          echo "ROOT=$RUNNER_TEMP/source" >> "$GITHUB_ENV"
+
+      - name: Corregir versiones
+        run: |
+          PLIST="$ROOT/ThreeOneOSSix/Info.plist"
+          PROJECT="$ROOT/ThreeOneOSSix.xcodeproj/project.pbxproj"
+
+          VERSION=$(grep -m1 "MARKETING_VERSION = " "$PROJECT" | sed -E 's/.*MARKETING_VERSION = ([^;]+);.*/\1/')
+          BUILD=$(grep -m1 "CURRENT_PROJECT_VERSION = " "$PROJECT" | sed -E 's/.*CURRENT_PROJECT_VERSION = ([^;]+);.*/\1/')
+
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$PLIST"
+
+          echo "Version: $VERSION"
+          echo "Build: $BUILD"
+
+      - name: Verificar Xcode
+        run: |
+          xcodebuild -version
+          xcodebuild -list \
+            -project "$ROOT/ThreeOneOSSix.xcodeproj"
+
+      - name: Ejecutar pruebas
+        run: |
+          bash "$ROOT/Tests/run_policy_tests.sh"
+
+      - name: Preparar proyecto
+        run: |
+          mkdir -p "$ROOT/ThreeOneOSSix/PackageFiles"
+
+      - name: Compilar 3106
+        run: |
+          xcodebuild \
+            -project "$ROOT/ThreeOneOSSix.xcodeproj" \
+            -scheme 3106 \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Crear IPA
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/3106.app"
+
+          if [ ! -d "$APP" ]; then
+            echo "ERROR: No se genero la aplicacion"
+            exit 1
+          fi
+
+          VERSION=$(/usr/libexec/PlistBuddy \
+            -c "Print :CFBundleShortVersionString" \
+            "$APP/Info.plist")
+
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry "$GITHUB_WORKSPACE/3106-${VERSION}.ipa" Payload
+
+          ls -lh "$GITHUB_WORKSPACE/3106-${VERSION}.ipa"
+
+      - name: Subir IPA para descargar
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3106-IPA
+          path: "*.ipa"
+          if-no-files-found: error
+          retention-days: 30
